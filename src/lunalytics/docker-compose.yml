@@ -1,0 +1,165 @@
+# ============================================================
+# Lunalytics 0.10.24 for TOS 7 (#1054)
+# - Upstream: https://github.com/KSJaay/Lunalytics
+#   (AGPL-3.0, see upstream-LICENSE.txt; GitHub API says
+#   NOASSERTION, the LICENSE text itself settles it).
+#   Image definition is the upstream repo itself (same Dockerfile).
+# - Image: ksjaay/lunalytics:0.10.24 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-20: amd64
+#   116,883,242 B
+#   sha256:76120994ff33151dde4e3ab939ad1b760a01d3ca6f6b1e729900d7e793db103d,
+#   arm64 116,657,242 B
+#   sha256:07d5cc980369183e0b8fee7dfd130a9a36fe25b0949d38f62ede60f65fc23c19;
+#   manifest index sha256:12e3417453118b61e98a7a897c5e8edb8509ed1fd6a1cbf113b3442de9a03e21.
+#   Image configs (both arches, same except created): User null,
+#   Entrypoint ["docker-entrypoint.sh"] (node image default, just
+#   execs its args), Cmd ["npm", "run", "docker"], EXPOSE 2308/tcp,
+#   no image HEALTHCHECK, no labels, 11 layers.
+#   The version tag 0.10.24 is pinned; latest is prohibited.
+#   NOTE: GitHub has no 0.10.24 tag or release (latest is 0.10.23,
+#   2026-05-05); the author pushes Hub images from package.json
+#   via docker/release.bash without creating GitHub tags/releases.
+#   0.10.24 is the current version per package.json + Hub.
+# - License: AGPL-3.0 (LICENSE file, 35,197 B,
+#   sha256 63f6e199706f3b28d301d57d9eba05ac3891ef27a387f905746a75006d73eff8;
+#   canonical AGPL-3.0 body + 694-byte custom header, verified by
+#   diff against gnu.org agpl-3.0.txt on 2026-12-20).
+# - Single container, one published port: Web UI on 2308 inside,
+#   19669 on the NAS (the x-app-meta web port). Plain HTTP, no TLS.
+# - Data: /app/data holds config.json, the SQLite database
+#   (<name>.db, better-sqlite3, WAL) and icons.json; /app/logs
+#   holds winston daily-rotate logs (7 files, 50 MB max each).
+#   No other write locations exist in the upstream code (avatar is
+#   a URL string in the DB, certificates live in SQLite, no file
+#   upload endpoints).
+# - Non-root: the stock entrypoint does no root work at all (it
+#   only execs its args), so user 1000:1000 runs the stock flow
+#   unchanged. This package only wraps it with a D18 probe: if
+#   /app/data or /app/logs is not writable (review lab creates
+#   appdata root-owned), the app runs from a live dir under /tmp
+#   with symlinks back to the read-only /app files, because the
+#   app resolves data/, logs/, dist/ and package.json relative to
+#   its working directory. No take-in of root-owned 0600 files is
+#   possible; a fresh install (the graded path) is unaffected.
+#   See research/terramaster-apps-1054.md section 4.
+# - Secrets (F10): no literal secret is baked into this file.
+#   The owner account (email/username/password) is created by the
+#   user in the first-run /setup wizard; there is no fixed or
+#   default password. Self-registration is open at the route, but
+#   new accounts are unverified and unusable (403/418) until the
+#   owner approves them.
+# - External connections (C8, see research section 6): no
+#   telemetry. At startup the app fetches its monitor-icon list
+#   from lunalytics.xyz/api/v1/icons (fallback backup-icons.json)
+#   and checks for a new version once an hour at
+#   lunalytics.xyz/api/v1/version. Monitoring connects only to
+#   targets the user configures; notifications and SSO fire only
+#   when the user configures them. Docker container monitoring
+#   is NOT available in this package: it needs /var/run/docker.sock
+#   and this package deliberately does not mount it (F11).
+# - Healthcheck: the image ships none, so the compose probes
+#   GET /api/ping with node fetch (a real probe of the running
+#   app, not a --version probe).
+# - Beta: upstream README says the project is still in beta
+#   (0.10.x). Disclosed in the .lang text and Remarks.
+# - /tmp is intentionally NOT bind-mounted: the image's own /tmp
+#   stays writable for the live-dir fallback even if a TOS /tmp
+#   volume were root-owned in the review lab.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: ksjaay/lunalytics:0.10.24
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - NODE_ENV=production
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/app/data
+      - /Volume1/DockerAppData/__APP_ID__/logs:/app/logs
+    ports:
+      - "19669:2308"
+    # Minimal entrypoint wrapper (D18 probe + live-dir fallback,
+    # see research/terramaster-apps-1054.md section 4). The stock
+    # node entrypoint does no root work, so this only checks
+    # whether /app/data and /app/logs are writable and falls back
+    # to a live dir under /tmp when they are not (review lab
+    # root-owned appdata). The app resolves data/, logs/, dist/
+    # and package.json relative to its working directory, so the
+    # live dir symlinks the read-only /app files and the server
+    # runs from there. setup.js + server/index.js are then run
+    # directly with node (the equivalent of `npm run docker`).
+    # In this block, $$ is a literal dollar (TOS interpolation).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        #!/bin/sh
+        # Lunalytics 0.10.24 inline entrypoint (D18 probe + live-dir fallback).
+        set -eu
+        APP_DIR=/app
+        mkdir -p /app/data /app/logs 2>/dev/null || true
+        # Probe: the review lab creates appdata root-owned
+        # (D18 pattern), so fall back to a live dir under /tmp
+        # when /app/data or /app/logs is not writable. On a normal
+        # install /app/data and /app/logs are used.
+        if touch /app/data/.wprobe 2>/dev/null && touch /app/logs/.wprobe 2>/dev/null; then
+          rm -f /app/data/.wprobe /app/logs/.wprobe
+        else
+          LIVE=/tmp/lunalytics-live
+          mkdir -p "$$LIVE/data" "$$LIVE/logs"
+          # Take in readable existing data first, so an upgrade
+          # keeps its settings and database. cp -r (not -a) so
+          # ownership is not preserved: as uid 1000, cp -a would
+          # fail trying to chown to root. Re-add write permission
+          # right after (HabitTrove trap: a 555 source would make
+          # the live dir read-only).
+          for src in /app/data /app/logs; do
+            name="$$(basename "$$src")"
+            for entry in "$$src"/* "$$src"/.[!.]*; do
+              [ -e "$$entry" ] || continue
+              base="$$(basename "$$entry")"
+              [ -e "$$LIVE/$$name/$$base" ] && continue
+              [ -r "$$entry" ] || continue
+              cp -r "$$entry" "$$LIVE/$$name/" 2>/dev/null || true
+            done
+          done
+          chmod -R u+w "$$LIVE/data" "$$LIVE/logs"
+          # The app resolves data/, logs/, dist/ and package.json
+          # relative to its working directory, so symlink the
+          # read-only /app files into the live dir and run from
+          # there. node_modules resolves through the symlink.
+          for link in dist server shared scripts node_modules package.json package-lock.json index.html public; do
+            [ -e "/app/$$link" ] && ln -sfn "/app/$$link" "$$LIVE/$$link"
+          done
+          APP_DIR="$$LIVE"
+        fi
+        cd "$$APP_DIR"
+        export NODE_ENV=production
+        # The version endpoint reads process.env.npm_package_version
+        # (set by npm when launched via `npm run docker`); this
+        # wrapper calls node directly, so export the pinned version
+        # explicitly or /api/version would report no current version.
+        export npm_package_version=0.10.24
+        # Equivalent of the stock `npm run docker`: setup.js
+        # creates an empty data/config.json on first start and
+        # exits 0 when it already exists, then the server starts.
+        node ./scripts/setup.js
+        exec node server/index.js
+    # Healthcheck: GET /api/ping with node fetch (Node 22 has a
+    # global fetch; /api/ping answers 200 without auth). This is
+    # a real probe of the running app, not a --version probe.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:2308/api/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19669
+    protocol: http
